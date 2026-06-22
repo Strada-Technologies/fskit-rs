@@ -39,46 +39,11 @@ impl Mounter {
 
         let device = attach_image(&image)?;
 
-        let args = [
-            "-F",
-            "-t",
-            fs_type,
-            device.as_str(),
-            path!(opts.mount_point),
-        ];
-        let mut process = Command::new("mount")
-            .args(args)
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let start = Instant::now();
-        loop {
-            match process.try_wait()? {
-                Some(status) => {
-                    if status.success() {
-                        break;
-                    }
-                    let stderr = process.wait_with_output()?.stderr;
-                    let out = String::from_utf8_lossy(&stderr);
-                    error!("{out}");
-                    return if out.contains("is disabled") {
-                        Err(Error::ExtensionDisabled)
-                    } else if out.contains("Resource busy") {
-                        Err(Error::MountPointBusy)
-                    } else if out.contains("Probing resource") || out.contains("Loading resource") {
-                        Err(Error::NeedReboot)
-                    } else {
-                        Err(Error::MountFailed)
-                    };
-                }
-                None => {
-                    if start.elapsed() >= Duration::from_secs(3) {
-                        error!("mount command hung, killing process");
-                        let _ = process.kill();
-                        return Err(Error::NeedReboot);
-                    }
-                    thread::sleep(Duration::from_millis(100));
-                }
-            }
+        if let Err(err) = run_mount(&device, fs_type, &opts.mount_point) {
+            let _ = Command::new("hdiutil")
+                .args(["detach", "-force", &device])
+                .output();
+            return Err(err);
         }
 
         info!(
@@ -103,6 +68,45 @@ impl Mounter {
             self.device
         );
         Ok(())
+    }
+}
+
+/// Runs the mount command, polling up to 3s for it to finish.
+fn run_mount(device: &str, fs_type: &str, mount_point: &Path) -> Result<()> {
+    let args = ["-F", "-t", fs_type, device, path!(mount_point)];
+    let mut process = Command::new("mount")
+        .args(args)
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let start = Instant::now();
+    loop {
+        match process.try_wait()? {
+            Some(status) => {
+                if status.success() {
+                    return Ok(());
+                }
+                let stderr = process.wait_with_output()?.stderr;
+                let out = String::from_utf8_lossy(&stderr);
+                error!("{out}");
+                return if out.contains("is disabled") {
+                    Err(Error::ExtensionDisabled)
+                } else if out.contains("Probing resource") || out.contains("Loading resource") {
+                    Err(Error::NeedReboot)
+                } else if out.contains("Resource busy") {
+                    Err(Error::MountPointBusy)
+                } else {
+                    Err(Error::MountFailed)
+                };
+            }
+            None => {
+                if start.elapsed() >= Duration::from_secs(3) {
+                    error!("mount command hung, killing process");
+                    let _ = process.kill();
+                    return Err(Error::NeedReboot);
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
     }
 }
 
