@@ -1,4 +1,5 @@
 use std::net::Ipv4Addr;
+use std::time::Duration;
 
 use bytes::{Buf, BytesMut};
 use log::{debug, error, info, warn};
@@ -75,15 +76,23 @@ where
                 break;
             }
 
-            Ok((stream, peer)) = listener.accept() => {
-                info!("accepted connection from {peer}");
-                let handler = handler.clone();
-                let shutdown_rx = shutdown_tx.subscribe();
-                tokio::spawn(async move {
-                    if let Err(err) = handle_stream(stream, handler, shutdown_rx).await {
-                        error!("{err}");
+            result = listener.accept() => {
+                match result {
+                    Ok((stream, peer)) => {
+                        info!("accepted connection from {peer}");
+                        let handler = handler.clone();
+                        let shutdown_rx = shutdown_tx.subscribe();
+                        tokio::spawn(async move {
+                            if let Err(err) = handle_stream(stream, handler, shutdown_rx).await {
+                                error!("{err}");
+                            }
+                        });
                     }
-                });
+                    Err(err) => {
+                        warn!("accept error: {err}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
             }
         }
     }
