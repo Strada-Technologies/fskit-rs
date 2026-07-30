@@ -60,8 +60,12 @@ impl Mounter {
     }
 
     pub(super) fn unmount(&self) -> Result<()> {
-        unmount(&self.path)?;
-        detach(&self.device)?;
+        // Detach even if unmount fails; a leaked attachment makes the next
+        // mount probe fail with "Resource busy".
+        let unmounted = unmount(&self.path);
+        let detached = detach(&self.device);
+        unmounted?;
+        detached?;
         info!(
             "file system unmounted - mount point: {} ({})",
             path!(self.path),
@@ -91,7 +95,11 @@ fn run_mount(device: &str, fs_type: &str, mount_point: &Path) -> Result<()> {
                 return if out.contains("is disabled") {
                     Err(Error::ExtensionDisabled)
                 } else if out.contains("Probing resource") || out.contains("Loading resource") {
-                    Err(Error::NeedReboot)
+                    if out.contains("Resource busy") {
+                        Err(Error::ResourceBusy)
+                    } else {
+                        Err(Error::NeedReboot)
+                    }
                 } else if out.contains("Resource busy") {
                     Err(Error::MountPointBusy)
                 } else {
@@ -137,10 +145,13 @@ fn attach_image(image: &Path) -> Result<String> {
 fn unmount(path: &PathBuf) -> Result<()> {
     let output = Command::new("umount").arg("-f").arg(path).output()?;
     if output.status.success() {
-        Ok(())
-    } else {
-        Err(Error::UnmountFailed(describe_failure(&output)))
+        return Ok(());
     }
+    let failure = describe_failure(&output);
+    if failure.contains("not currently mounted") {
+        return Ok(());
+    }
+    Err(Error::UnmountFailed(failure))
 }
 
 fn detach(device: &str) -> Result<()> {
@@ -171,6 +182,9 @@ pub enum Error {
 
     #[error("mount point is already in use")]
     MountPointBusy,
+
+    #[error("file system resource is busy; a stale fskit_agent may still hold it")]
+    ResourceBusy,
 
     #[error("file system extension was updated; reboot the system and try again")]
     NeedReboot,
