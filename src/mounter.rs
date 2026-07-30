@@ -60,8 +60,12 @@ impl Mounter {
     }
 
     pub(super) fn unmount(&self) -> Result<()> {
-        unmount(&self.path)?;
-        detach(&self.device)?;
+        // Detach even if unmount fails; a leaked attachment makes the next
+        // mount probe fail with "Resource busy".
+        let unmounted = unmount(&self.path);
+        let detached = detach(&self.device);
+        unmounted?;
+        detached?;
         info!(
             "file system unmounted - mount point: {} ({})",
             path!(self.path),
